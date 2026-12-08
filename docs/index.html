@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Marker PDF Generator: AprilTag / ArUco</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'%3E%3Cpath d='M0 0h8v8H0z'/%3E%3Cpath fill='%23fff' d='M2 2h2v1H2zM5 2h1v3H5zM2 4h1v2H2zM3 5h2v1H3z'/%3E%3C/svg%3E">
+<style>
+  :root { --fg: #1d1d1f; --muted: #6e6e73; --line: #d2d2d7; --bg: #f5f5f7; --accent: #0a66c2; --err: #b3261e; --ok: #1e7b34; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--fg); background: var(--bg); }
+  main { display: grid; grid-template-columns: minmax(320px, 410px) 1fr; gap: 24px; max-width: 1240px; margin: 0 auto; padding: 24px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 18px; font-size: 13px; }
+  form { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 4px 18px 18px; }
+  fieldset { border: 0; border-top: 1px solid var(--line); margin: 0; padding: 14px 0 4px; }
+  fieldset:first-child { border-top: 0; }
+  legend { font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); padding: 0; float: left; width: 100%; margin-bottom: 6px; }
+  .field { margin-bottom: 12px; clear: both; }
+  label { display: block; font-weight: 600; font-size: 13px; margin-bottom: 4px; }
+  .help { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  input[type=text], input[type=number], select { width: 100%; padding: 7px 9px; font: inherit; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+  input:disabled { color: #a1a1a6; background: var(--bg); }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .with-btn { display: flex; gap: 6px; }
+  .with-btn button { width: auto; margin: 0; padding: 0 10px; font-size: 13px; font-weight: 600; background: #fff; color: var(--accent); border: 1px solid var(--line); white-space: nowrap; }
+  .check { display: grid; grid-template-columns: auto 1fr; gap: 0 8px; margin-bottom: 10px; clear: both; }
+  .check input { margin: 3px 0 0; }
+  .check label { margin: 0; font-weight: 500; }
+  .check .help { grid-column: 2; margin-top: 0; }
+  details { clear: both; margin-bottom: 8px; }
+  summary { cursor: pointer; font-size: 13px; color: var(--muted); margin-bottom: 8px; }
+  #info { font-size: 13px; background: var(--bg); border-radius: 6px; padding: 10px 12px; margin-top: 6px; }
+  #info:empty { display: none; }
+  #info b { font-weight: 600; }
+  #info .ok { color: var(--ok); }
+  #status { margin-top: 8px; font-size: 13px; color: var(--muted); }
+  #status:empty { display: none; }
+  #status.error { color: var(--err); }
+  #download { margin-top: 14px; width: 100%; padding: 11px; font: inherit; font-weight: 600; color: #fff; background: var(--accent); border: 0; border-radius: 6px; cursor: pointer; }
+  #download:disabled { background: #a1a1a6; cursor: default; }
+  .preview { position: sticky; top: 24px; height: calc(100vh - 48px); min-height: 480px; display: flex; flex-direction: column; }
+  iframe { flex: 1; width: 100%; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+  .note { font-size: 12px; color: var(--muted); margin: 12px 0 0; }
+  .note li { margin-bottom: 4px; }
+  @media (max-width: 800px) { main { grid-template-columns: 1fr; } .preview { position: static; height: 80vh; } }
+</style>
+</head>
+<body>
+<main>
+  <div>
+    <h1>Marker PDF Generator</h1>
+    <p class="sub">Print-ready AprilTag and ArUco markers, one per page. The PDF is made in your browser; nothing is uploaded.</p>
+
+    <form onsubmit="return false">
+      <fieldset>
+        <legend>Marker</legend>
+        <div class="field">
+          <label for="family">Family</label>
+          <select id="family"></select>
+          <div class="help">Use the family your detector is set to. Not sure? AprilTag 36h11 is the most common, and OpenCV's DICT_6X6_250 is ArUco 6x6.</div>
+        </div>
+        <div class="field">
+          <label for="ids">Marker IDs</label>
+          <input id="ids" type="text" value="0" data-name="Marker IDs" autocomplete="off">
+          <div class="help">One ID, a range or a list, e.g. <code>0</code>, <code>0-9</code> or <code>1,4,10-12</code>. Each ID gets its own page. <span id="idRange"></span></div>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Size and paper</legend>
+        <div class="field">
+          <label for="size">Marker size (mm)</label>
+          <div class="with-btn">
+            <input id="size" type="number" value="100" min="1" step="any" data-name="Marker size">
+            <button id="maxSize" type="button" title="Largest size that fits on this paper with these settings">Max size</button>
+          </div>
+          <div class="help">Width of the black square, edge to edge. Enter the same number in your detector config (in metres: 100 mm = 0.1).</div>
+        </div>
+        <div class="field">
+          <label for="paper">Paper</label>
+          <select id="paper">
+            <option value="a3">A3 (297 × 420 mm)</option>
+            <option value="a4" selected>A4 (210 × 297 mm)</option>
+            <option value="a5">A5 (148 × 210 mm)</option>
+            <option value="letter">Letter (8.5 × 11 in)</option>
+            <option value="legal">Legal (8.5 × 14 in)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="borderCells">White border (cells)</label>
+          <input id="borderCells" type="number" value="1" min="0" step="any" data-name="White border">
+          <div class="help">White margin around the black square, measured in marker cells. 1 is recommended; detectors need white around the marker. Go lower only if it will sit on a plain white surface.</div>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend>On the page</legend>
+        <div class="check">
+          <input id="topArrow" type="checkbox" checked>
+          <label for="topArrow">TOP arrow</label>
+          <div class="help">Shows which way up to mount the marker.</div>
+        </div>
+        <div class="check">
+          <input id="cutLine" type="checkbox" checked>
+          <label for="cutLine">Dashed cut line</label>
+          <div class="help">Where to cut so the white border stays. Turn off if you won't cut the paper.</div>
+        </div>
+        <div class="check">
+          <input id="dimension" type="checkbox" checked>
+          <label for="dimension">Size line</label>
+          <div class="help">A line under the marker labelled "black square = … mm".</div>
+        </div>
+        <div class="check">
+          <input id="scaleBar" type="checkbox" checked>
+          <label for="scaleBar">100 mm scale bar</label>
+          <div class="help">Measure it after printing; if it isn't exactly 100 mm, the printer scaled the page.</div>
+        </div>
+        <div class="check">
+          <input id="center" type="checkbox">
+          <label for="center">Center marker on page</label>
+          <div class="help">Put the marker in the middle of the page. Needs more room, so the max size may be smaller.</div>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Download</legend>
+        <div class="check">
+          <input id="split" type="checkbox">
+          <label for="split">One file per ID</label>
+          <div class="help">Separate PDFs instead of one PDF with a page per ID (max <span id="splitMax"></span> files).</div>
+        </div>
+        <details>
+          <summary>Page layout (advanced)</summary>
+          <div class="row">
+            <div class="field">
+              <label for="topMm">Cut line from top (mm)</label>
+              <input id="topMm" type="number" value="56" step="any" data-name="Cut line from top">
+            </div>
+            <div class="field">
+              <label for="scaleFromBottomMm">Scale bar from bottom (mm)</label>
+              <input id="scaleFromBottomMm" type="number" value="35" step="any" data-name="Scale bar from bottom">
+            </div>
+          </div>
+          <div class="help">Where things sit on the page. Cut line from top is ignored when the marker is centered.</div>
+        </details>
+      </fieldset>
+
+      <div id="info"></div>
+      <div id="status"></div>
+      <button id="download" type="button" disabled>Download PDF</button>
+    </form>
+
+    <ul class="note">
+      <li>Print at 100% / "Actual size". Turn off "Fit to page" and borderless printing; both change the size.</li>
+      <li>After printing, measure the black square. If it's a little off, put the measured size in your detector config.</li>
+      <li>AprilTags use the official AprilRobotics orientation; ArUco markers match OpenCV.</li>
+    </ul>
+  </div>
+  <div class="preview">
+    <iframe id="preview" title="PDF preview"></iframe>
+  </div>
+</main>
+<script src="vendor/jspdf.umd.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
