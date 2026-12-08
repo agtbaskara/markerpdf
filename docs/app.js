@@ -6,7 +6,8 @@
 // Overview:
 //   readOptions()  reads and checks the form
 //   geometry()     works out the sizes and the largest marker that fits
-//   drawPage()     draws one page; buildPdf() puts the pages together
+//   drawPage()     draws one page, as PDF (pdfPainter) or as the SVG preview (svgPainter)
+//   buildPdf()     puts the pages together into one PDF
 //   update()       runs on every form change: info box, preview, errors
 
 // Paper sizes in mm, portrait (width, height).
@@ -144,88 +145,133 @@ function fitError(o, g) {
 }
 
 // ---- Drawing ----------------------------------------------------------------
+// drawPage() describes a page with a few simple calls (text, line, rect, triangle,
+// cells). A "painter" turns those calls into output: pdfPainter() writes them into
+// the PDF, svgPainter() into the on-screen preview. One drawing function for both
+// means the preview always matches the PDF. Lengths are in mm, y measured down
+// from the top of the page; line widths and font sizes are in pt; gray is 0
+// (black) to 255 (white).
 
 // Draw one full page (header, TOP arrow, cut line, marker, size line, scale bar).
-function drawPage(doc, o, g, id) {
+function drawPage(p, o, g, id) {
   const grid = tagGrid(o.family, id);
-  const { pw, ph, cell, quiet, cut, cutTop, scaleY } = g;
+  const { pw, cell, quiet, cut, cutTop, scaleY } = g;
   const side = o.size;           // black square
   const cx = pw / 2;             // everything is centered horizontally
   const sqTop = cutTop + quiet;  // top edge of the black square
   const cutBot = cutTop + cut;   // bottom edge of the cut square
-  const label = MARKERS[o.family].label;
+  const x0 = cx - side / 2;      // left edge of the black square
 
   // Header: ID, family and size, print note
-  doc.setTextColor(0);
-  doc.setFont("helvetica", "bold").setFontSize(24);
-  doc.text(`ID ${id}`, cx, 22, { align: "center" });
-  doc.setFont("helvetica", "normal").setFontSize(13);
-  doc.text(`${label}  ·  ${fmt(side)} mm`, cx, 30, { align: "center" });
-  doc.setTextColor(89).setFontSize(9);
-  doc.text('Print at 100% / "Actual size". Do NOT use "Fit to page".', cx, 37, { align: "center" });
-  doc.setTextColor(0);
+  p.text(`ID ${id}`, cx, 22, { size: 24, bold: true });
+  p.text(`${MARKERS[o.family].label}  ·  ${fmt(side)} mm`, cx, 30, { size: 13 });
+  p.text('Print at 100% / "Actual size". Do NOT use "Fit to page".', cx, 37, { size: 9, gray: 89 });
 
   // TOP label with a small triangle pointing up, just above the cut line
   if (o.topArrow) {
-    doc.setFont("helvetica", "bold").setFontSize(11);
-    doc.text("TOP", cx, cutTop - 9, { align: "center" });
-    doc.setFillColor(0);
-    doc.triangle(cx - 3, cutTop - 1.6, cx + 3, cutTop - 1.6, cx, cutTop - 1.6 - 2.6, "F");  // points up
+    p.text("TOP", cx, cutTop - 9, { size: 11, bold: true });
+    p.triangle(cx - 3, cutTop - 1.6, cx + 3, cutTop - 1.6, cx, cutTop - 1.6 - 2.6);
   }
 
   // Dashed cut line around marker + white border (3 pt dash, 2 pt gap)
-  if (o.cutLine) {
-    doc.setDrawColor(153).setLineWidth(0.4 * PT);
-    doc.setLineDashPattern([3 * PT, 2 * PT], 0);
-    doc.rect(cx - cut / 2, cutTop, cut, cut, "S");
-    doc.setLineDashPattern([], 0);  // back to solid lines
-  }
+  if (o.cutLine) p.rect(cx - cut / 2, cutTop, cut, cut, { width: 0.4, gray: 153, dash: [3, 2] });
 
-  // The marker. Every black cell goes in ONE path, so viewers and printers
-  // don't draw hairline gaps between cells. jsPDF has no call for that, so the
-  // PDF drawing commands are written directly: "x y w h re" adds a rectangle,
-  // "f" fills them all. Raw PDF commands use points with y measured up from
-  // the bottom, hence the scale factor k and the "ph - ..." flip.
-  const x0 = cx - side / 2;  // left edge of the black square
-  const k = doc.internal.scaleFactor;  // mm -> pt
-  const f = (v) => (v * k).toFixed(4);
-  const ops = [];
+  // The marker: top-left corner of every black cell
+  const black = [];
   grid.forEach((row, r) => row.forEach((white, c) => {
-    if (!white) ops.push(`${f(x0 + c * cell)} ${f(ph - sqTop - (r + 1) * cell)} ${f(cell)} ${f(cell)} re`);
+    if (!white) black.push([x0 + c * cell, sqTop + r * cell]);
   }));
-  doc.setFillColor(0);
-  doc.internal.write(ops.join("\n") + "\nf");
+  p.cells(black, cell);
 
   // Note under the cut line
-  if (o.cutLine) {
-    doc.setTextColor(115).setFont("helvetica", "normal").setFontSize(8);
-    doc.text("dashed line = minimum cut size (keep this white border)", cx, cutBot + 4.3, { align: "center" });
-    doc.setTextColor(0);
-  }
+  if (o.cutLine)
+    p.text("dashed line = minimum cut size (keep this white border)", cx, cutBot + 4.3, { size: 8, gray: 115 });
 
   // Size line: |<-- black square = N mm -->| under the marker
   if (o.dimension) {
-    doc.setDrawColor(0).setLineWidth(0.6 * PT);
     const y = cutBot + 14;
-    doc.line(x0, y, x0 + side, y);                 // horizontal line
-    doc.line(x0, y - 2, x0, y + 2);                // left end tick
-    doc.line(x0 + side, y - 2, x0 + side, y + 2);  // right end tick
-    doc.setFont("helvetica", "bold").setFontSize(10);
-    doc.text(`black square = ${fmt(side)} mm`, cx, y + 6.3, { align: "center" });
+    p.line(x0, y, x0 + side, y, { width: 0.6 });                // horizontal line
+    p.line(x0, y - 2, x0, y + 2, { width: 0.6 });               // left end tick
+    p.line(x0 + side, y - 2, x0 + side, y + 2, { width: 0.6 }); // right end tick
+    p.text(`black square = ${fmt(side)} mm`, cx, y + 6.3, { size: 10, bold: true });
   }
 
   // 100 mm scale bar, with a tick every 10 mm (taller at 0, 50 and 100)
   if (o.scaleBar) {
-    doc.setDrawColor(0).setLineWidth(1 * PT);
     const bx = cx - 50;  // left end, so the bar is centered
-    doc.line(bx, scaleY, bx + 100, scaleY);
+    p.line(bx, scaleY, bx + 100, scaleY, { width: 1 });
     for (let i = 0; i <= 10; i++) {
       const h = i % 5 === 0 ? 3 : 1.5;
-      doc.line(bx + i * 10, scaleY, bx + i * 10, scaleY - h);
+      p.line(bx + i * 10, scaleY, bx + i * 10, scaleY - h, { width: 1 });
     }
-    doc.setFont("helvetica", "normal").setFontSize(9);
-    doc.text("Scale check: this bar must measure exactly 100 mm", cx, scaleY + 5, { align: "center" });
+    p.text("Scale check: this bar must measure exactly 100 mm", cx, scaleY + 5, { size: 9 });
   }
+}
+
+// Painter that draws into a jsPDF document (page height ph, in mm).
+function pdfPainter(doc, ph) {
+  return {
+    text(s, x, y, { size, bold = false, gray = 0 }) {
+      doc.setFont("helvetica", bold ? "bold" : "normal").setFontSize(size).setTextColor(gray);
+      doc.text(s, x, y, { align: "center" });
+    },
+    line(x1, y1, x2, y2, { width, gray = 0 }) {
+      doc.setDrawColor(gray).setLineWidth(width * PT);
+      doc.line(x1, y1, x2, y2);
+    },
+    rect(x, y, w, h, { width, gray = 0, dash }) {
+      doc.setDrawColor(gray).setLineWidth(width * PT);
+      doc.setLineDashPattern(dash.map((d) => d * PT), 0);
+      doc.rect(x, y, w, h, "S");
+      doc.setLineDashPattern([], 0);  // back to solid lines
+    },
+    triangle(x1, y1, x2, y2, x3, y3) {
+      doc.setFillColor(0);
+      doc.triangle(x1, y1, x2, y2, x3, y3, "F");
+    },
+    // All black cells go in ONE path, so viewers and printers don't draw hairline
+    // gaps between cells. jsPDF has no call for that, so the PDF drawing commands
+    // are written directly: "x y w h re" adds a rectangle, "f" fills them all.
+    // Raw PDF commands use points with y measured up from the bottom, hence the
+    // scale factor k and the "ph - ..." flip.
+    cells(list, s) {
+      const k = doc.internal.scaleFactor;  // mm -> pt
+      const f = (v) => (v * k).toFixed(4);
+      doc.setFillColor(0);
+      doc.internal.write(list.map(([x, y]) => `${f(x)} ${f(ph - y - s)} ${f(s)} ${f(s)} re`).join("\n") + "\nf");
+    },
+  };
+}
+
+// Painter that builds an SVG image of the page (pw x ph mm) for the preview.
+function svgPainter(pw, ph) {
+  const out = [];
+  const n = (v) => +v.toFixed(3);
+  const color = (gray) => `rgb(${gray},${gray},${gray})`;
+  const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  return {
+    text(s, x, y, { size, bold = false, gray = 0 }) {
+      out.push(`<text x="${n(x)}" y="${n(y)}" font-size="${n(size * PT)}"${bold ? ' font-weight="bold"' : ""} fill="${color(gray)}">${esc(s)}</text>`);
+    },
+    line(x1, y1, x2, y2, { width, gray = 0 }) {
+      out.push(`<line x1="${n(x1)}" y1="${n(y1)}" x2="${n(x2)}" y2="${n(y2)}" stroke="${color(gray)}" stroke-width="${n(width * PT)}"/>`);
+    },
+    rect(x, y, w, h, { width, gray = 0, dash }) {
+      out.push(`<rect x="${n(x)}" y="${n(y)}" width="${n(w)}" height="${n(h)}" fill="none" stroke="${color(gray)}" ` +
+        `stroke-width="${n(width * PT)}" stroke-dasharray="${dash.map((d) => n(d * PT)).join(" ")}"/>`);
+    },
+    triangle(x1, y1, x2, y2, x3, y3) {
+      out.push(`<path d="M${n(x1)} ${n(y1)}L${n(x2)} ${n(y2)}L${n(x3)} ${n(y3)}Z"/>`);
+    },
+    // One path for all black cells; crispEdges avoids faint seams between cells on screen.
+    cells(list, s) {
+      out.push(`<path shape-rendering="crispEdges" d="${list.map(([x, y]) => `M${n(x)} ${n(y)}h${n(s)}v${n(s)}h${n(-s)}z`).join("")}"/>`);
+    },
+    svg() {
+      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${pw} ${ph}" font-family="Helvetica, Arial, sans-serif" text-anchor="middle">` +
+        `<rect width="${pw}" height="${ph}" fill="#fff"/>${out.join("")}</svg>`;
+    },
+  };
 }
 
 // Download file name, same as generate.py: e.g. tag36h11_id0_100mm_A4.pdf or tag36h11_ids0-9_100mm_A4.pdf.
@@ -246,14 +292,12 @@ function buildPdf(o, ids) {
   doc.setProperties({ title: `${MARKERS[o.family].label} ID ${ids.join(", ")} - ${fmt(o.size)} mm` });
   ids.forEach((id, i) => {
     if (i) doc.addPage([g.pw, g.ph], "portrait");  // the first page already exists
-    drawPage(doc, o, g, id);
+    drawPage(pdfPainter(doc, g.ph), o, g, id);
   });
   return doc;
 }
 
 // ---- UI ---------------------------------------------------------------------
-
-let previewUrl = null;  // blob URL of the current preview PDF (freed when replaced)
 
 // Fill the grey info box under the form: cell size, border, cut square, and whether it fits.
 function showInfo(o, g) {
@@ -286,10 +330,13 @@ function update() {
     o.ids.forEach((id) => tagGrid(o.family, id));  // flag bad IDs now, not on download
     if (o.split && o.ids.length > SPLIT_MAX)
       throw new Error(`"One file per ID" is limited to ${SPLIT_MAX} files; turn it off to get all ${o.ids.length} pages in one PDF.`);
-    const doc = buildPdf(o, o.ids.slice(0, 1));  // preview: first ID only
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
-    previewUrl = URL.createObjectURL(doc.output("blob"));
-    $("preview").src = previewUrl + "#toolbar=0&navpanes=0&view=Fit";  // hide the PDF viewer's toolbar
+    const err = fitError(o, g);
+    if (err) throw new Error(err);
+    // Preview: the first page, drawn as SVG by the same drawPage() as the PDF
+    const p = svgPainter(g.pw, g.ph);
+    drawPage(p, o, g, o.ids[0]);
+    $("preview").innerHTML = p.svg();
+    $("preview").classList.remove("stale");
     const n = o.ids.length;
     $("download").textContent = o.split && n > 1 ? `Download ${n} PDFs` : n > 1 ? `Download PDF (${n} pages)` : "Download PDF";
     status.textContent = n > 1 ? `Preview shows the first page (ID ${o.ids[0]}).` : "";
@@ -299,6 +346,7 @@ function update() {
     status.textContent = e.message;
     status.className = "error";
     $("download").disabled = true;
+    $("preview").classList.add("stale");  // keep the last good preview, dimmed
   }
 }
 
