@@ -1,5 +1,7 @@
 // Print-ready AprilTag / ArUco PDFs in the browser. Same page layout as generate.py.
-// Marker bits come from markers.json (exported from OpenCV by export_markers.py).
+// Marker bits come from markers.json (exported from OpenCV by export_markers.py),
+// and for the AprilTag 3 families from apriltag3/ (export_apriltag3.py), loaded
+// when the family is picked: the large ones are up to 1 MB each.
 // The PDF is built with jsPDF (docs/vendor/jspdf.umd.min.js), using millimetres
 // with the origin at the top-left corner of the page.
 //
@@ -17,20 +19,64 @@ const PAPERS = {
 };
 const PT = 25.4 / 72;  // 1 pt in mm (line widths and dashes are given in pt, like in generate.py)
 const SPLIT_MAX = 50;  // browsers block or prompt on many downloads at once
-const IDS_MAX = 1100;  // more than any family has
+const IDS_MAX = 1100;  // most IDs (pages) at once
 
 let MARKERS = null;  // contents of markers.json: { family: { label, n, codes: [hex per ID] } }
+let AT3 = {};        // apriltag3/index.json: { family: { label, count, total, border } }
+const AT3_CODES = {};   // loaded apriltag3/<family>.json files
+const AT3_LOADING = {}; // family -> promise, while its file loads
 const $ = (id) => document.getElementById(id);
 const fmt = (x) => String(Number(x.toPrecision(6)));  // like Python's :g (107.5 -> "107.5", 100 -> "100")
 
 // ---- Markers and input ------------------------------------------------------
 
+// Family facts that work before an AprilTag 3 family's codes are loaded.
+const isAt3 = (f) => f in AT3;
+const familyLabel = (f) => (isAt3(f) ? AT3[f].label : MARKERS[f].label);
+const familyCount = (f) => (isAt3(f) ? AT3[f].count : MARKERS[f].codes.length);
+// Cells across the sized square: the black square, or the whole AprilTag 3 tag.
+const familyCells = (f) => (isAt3(f) ? AT3[f].total : MARKERS[f].n + 2);
+// The size to enter in the detector config. AprilTag 3 tags have no outer black
+// square: the detector finds a smaller square inside (e.g. 5 of 9 cells for 41h12).
+const detectorSize = (f, size) => (isAt3(f) ? (size * AT3[f].border) / AT3[f].total : size);
+const sizedPart = (f) => (isAt3(f) ? "whole tag" : "black square");
+
+// Starts loading an AprilTag 3 family's codes; null if there is nothing to load.
+function loadFamily(f) {
+  if (!isAt3(f) || AT3_CODES[f]) return null;
+  AT3_LOADING[f] ??= fetch(`apriltag3/${f}.json`)
+    .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
+    .then((d) => { AT3_CODES[f] = d; })
+    .finally(() => { delete AT3_LOADING[f]; });
+  return AT3_LOADING[f];
+}
+
+// AprilTag 3 marker as a 2D array of 0/1 (1 = white): the whole tag, official
+// orientation, as in generate.py. The detector's square has a white outline
+// (black if not reversed) and a black ring around it; the code bits sit at
+// (x, y) from that square's top-left cell. Cells outside the tag are white.
+function apriltag3Grid(f, id) {
+  const { total, border, reversed, bits, codes } = AT3_CODES[f];
+  const grid = Array.from({ length: total }, () => Array(total).fill(1));
+  const b = (total - border) >> 1;  // first cell of the detector's square
+  const [inner, outer] = reversed ? [1, 0] : [0, 1];
+  for (const [lo, hi, v] of [[b, b + border - 1, inner], [b - 1, b + border, outer]]) {
+    if (lo < 0 || hi >= total) continue;
+    for (let i = lo; i <= hi; i++) grid[lo][i] = grid[hi][i] = grid[i][lo] = grid[i][hi] = v;
+  }
+  const code = BigInt("0x" + codes[id]);  // up to 52 bits: too many for JS bit operators
+  bits.forEach(([x, y], i) => { grid[b + y][b + x] = Number((code >> BigInt(bits.length - 1 - i)) & 1n); });
+  return grid;
+}
+
 // Marker as a 2D array of 0/1 (1 = white), including the 1-cell black border.
 // In markers.json each marker is a hex string holding its n x n data bits, row by row.
 function tagGrid(family, id) {
+  const count = familyCount(family);
+  if (!(Number.isInteger(id) && id >= 0 && id < count))
+    throw new Error(`${familyLabel(family)} has IDs 0-${count - 1}; ${id} doesn't exist.`);
+  if (isAt3(family)) return apriltag3Grid(family, id);
   const { n, codes } = MARKERS[family];
-  if (!(Number.isInteger(id) && id >= 0 && id < codes.length))
-    throw new Error(`${MARKERS[family].label} has IDs 0-${codes.length - 1}; ${id} doesn't exist.`);
   // hex -> binary string, then keep the last n*n bits (the hex was left-padded to whole digits)
   const bits = [...codes[id]].map((h) => parseInt(h, 16).toString(2).padStart(4, "0")).join("").slice(-n * n);
   const cells = n + 2;  // data cells + 1-cell black border each side
@@ -68,7 +114,7 @@ function readOptions() {
   const o = {
     family: $("family").value,
     ids: parseIds($("ids").value),
-    size: num("size"),                // black square, mm
+    size: num("size"),                // black square (AprilTag 3: whole tag), mm
     paper: $("paper").value,
     borderCells: num("borderCells"),  // white border, in marker cells
     topMm: num("topMm"),              // cut line distance from the page top (ignored when centered)
@@ -92,7 +138,7 @@ function readOptions() {
 // maxCut is the largest cut square (marker + white border) that fits with these settings.
 function geometry(o) {
   const [pw, ph] = PAPERS[o.paper];
-  const cells = MARKERS[o.family].n + 2;  // cells across the black square
+  const cells = familyCells(o.family);    // cells across the black square (or whole tag)
   const cell = o.size / cells;            // one cell, mm
   const quiet = o.borderCells * cell;     // white border, mm
   const cut = o.size + 2 * quiet;         // the dashed cut square
@@ -152,11 +198,17 @@ function fitError(o, g) {
 // from the top of the page; line widths and font sizes are in pt; gray is 0
 // (black) to 255 (white).
 
+// E.g. "AprilTag 36h11  ·  100 mm". AprilTag 3 adds the detector's (smaller) tag size.
+function headerLine(f, size) {
+  const line = `${familyLabel(f)}  ·  ${fmt(size)} mm`;
+  return isAt3(f) ? `${line}  ·  detector size ${fmt(Math.round(detectorSize(f, size) * 100) / 100)} mm` : line;
+}
+
 // Draw one full page (header, TOP arrow, cut line, marker, size line, scale bar).
 function drawPage(p, o, g, id) {
   const grid = tagGrid(o.family, id);
   const { pw, cell, quiet, cut, cutTop, scaleY } = g;
-  const side = o.size;           // black square
+  const side = o.size;           // black square (AprilTag 3: whole tag)
   const cx = pw / 2;             // everything is centered horizontally
   const sqTop = cutTop + quiet;  // top edge of the black square
   const cutBot = cutTop + cut;   // bottom edge of the cut square
@@ -164,7 +216,7 @@ function drawPage(p, o, g, id) {
 
   // Header: ID, family and size, print note
   p.text(`ID ${id}`, cx, 22, { size: 24, bold: true });
-  p.text(`${MARKERS[o.family].label}  ·  ${fmt(side)} mm`, cx, 30, { size: 13 });
+  p.text(headerLine(o.family, side), cx, 30, { size: 13 });
   p.text('Print at 100% / "Actual size". Do NOT use "Fit to page".', cx, 37, { size: 9, gray: 89 });
 
   // TOP label with a small triangle pointing up, just above the cut line
@@ -187,13 +239,13 @@ function drawPage(p, o, g, id) {
   if (o.cutLine)
     p.text("dashed line = minimum cut size (keep this white border)", cx, cutBot + 4.3, { size: 8, gray: 115 });
 
-  // Size line: |<-- black square = N mm -->| under the marker
+  // Size line: |<-- black square (or whole tag) = N mm -->| under the marker
   if (o.dimension) {
     const y = cutBot + 14;
     p.line(x0, y, x0 + side, y, { width: 0.6 });                // horizontal line
     p.line(x0, y - 2, x0, y + 2, { width: 0.6 });               // left end tick
     p.line(x0 + side, y - 2, x0 + side, y + 2, { width: 0.6 }); // right end tick
-    p.text(`black square = ${fmt(side)} mm`, cx, y + 6.3, { size: 10, bold: true });
+    p.text(`${sizedPart(o.family)} = ${fmt(side)} mm`, cx, y + 6.3, { size: 10, bold: true });
   }
 
   // 100 mm scale bar, with a tick every 10 mm (taller at 0, 50 and 100)
@@ -289,7 +341,7 @@ function buildPdf(o, ids) {
   if (err) throw new Error(err);
   ids.forEach((id) => tagGrid(o.family, id));  // validate all IDs first
   const doc = new jspdf.jsPDF({ unit: "mm", format: [g.pw, g.ph], orientation: "portrait" });
-  doc.setProperties({ title: `${MARKERS[o.family].label} ID ${ids.join(", ")} - ${fmt(o.size)} mm` });
+  doc.setProperties({ title: `${familyLabel(o.family)} ID ${ids.join(", ")} - ${fmt(o.size)} mm` });
   ids.forEach((id, i) => {
     if (i) doc.addPage([g.pw, g.ph], "portrait");  // the first page already exists
     drawPage(pdfPainter(doc, g.ph), o, g, id);
@@ -307,8 +359,12 @@ function showInfo(o, g) {
     $("info").innerHTML = `No room for a marker on ${paper} with these page layout settings.`;
     return;
   }
+  const part = sizedPart(o.family);
   $("info").innerHTML =
-    `Black square <b>${fmt(o.size)} mm</b>: ${g.cells} × ${g.cells} cells of ${fmt(g.cell)} mm.<br>` +
+    `${part[0].toUpperCase() + part.slice(1)} <b>${fmt(o.size)} mm</b>: ${g.cells} × ${g.cells} cells of ${fmt(g.cell)} mm.<br>` +
+    (isAt3(o.family)
+      ? `Detector size <b>${fmt(Math.round(detectorSize(o.family, o.size) * 100) / 100)} mm</b>, enter this in your detector config.<br>`
+      : "") +
     `White border ${fmt(g.quiet)} mm, so the cut square is <b>${fmt(g.cut)} mm</b>.<br>` +
     (fits
       ? `<span class="ok">✓ Fits on ${paper}</span> (largest with this border: ${fmt(maxSize(o, g))} mm).`
@@ -319,10 +375,22 @@ function showInfo(o, g) {
 // download button and the status/error line.
 function update() {
   const status = $("status");
-  const fam = MARKERS[$("family").value];
-  $("idRange").textContent = `This family has IDs 0-${fam.codes.length - 1}.`;
+  const family = $("family").value;
+  $("idRange").textContent = `This family has IDs 0-${familyCount(family) - 1}.`;
   let o;
   $("info").innerHTML = "";  // hidden unless filled in below, so it never shows stale numbers
+  // An AprilTag 3 family's codes load on first use; update again once they're in.
+  const loading = loadFamily(family);
+  if (loading) {
+    status.textContent = `Loading the ${familyLabel(family)} codes…`;
+    status.className = "";
+    $("download").disabled = true;
+    loading.then(update, (e) => {
+      status.textContent = `Could not load the ${familyLabel(family)} codes (${e.message}). Check the connection and pick the family again.`;
+      status.className = "error";
+    });
+    return;
+  }
   try {
     o = readOptions();
     const g = geometry(o);
@@ -380,15 +448,19 @@ function download() {
 async function init() {
   try {
     MARKERS = await (await fetch("markers.json")).json();
+    AT3 = await (await fetch("apriltag3/index.json")).json();
   } catch (e) {
-    $("status").textContent = "Could not load markers.json. Serve this folder over http (e.g. GitHub Pages or python -m http.server).";
+    $("status").textContent = "Could not load the marker lists. Serve this folder over http (e.g. GitHub Pages or python -m http.server).";
     $("status").className = "error";
     return;
   }
-  // Family list, grouped into AprilTag and ArUco
-  const opts = (pre) => Object.entries(MARKERS).filter(([k]) => k.startsWith(pre))
-    .map(([k, v]) => `<option value="${k}">${v.label} (${v.codes.length} IDs)</option>`).join("");
-  $("family").innerHTML = `<optgroup label="AprilTag">${opts("tag")}</optgroup><optgroup label="ArUco">${opts("aruco")}</optgroup>`;
+  // Family list, grouped into AprilTag, AprilTag 3 and ArUco
+  const opts = (families) => families
+    .map((k) => `<option value="${k}">${familyLabel(k)} (${familyCount(k)} IDs)</option>`).join("");
+  const opencv = (pre) => Object.keys(MARKERS).filter((k) => k.startsWith(pre));
+  $("family").innerHTML = `<optgroup label="AprilTag">${opts(opencv("tag"))}</optgroup>` +
+    `<optgroup label="AprilTag 3">${opts(Object.keys(AT3))}</optgroup>` +
+    `<optgroup label="ArUco">${opts(opencv("aruco"))}</optgroup>`;
   $("splitMax").textContent = SPLIT_MAX;
   $("maxSize").addEventListener("click", setMaxSize);
   // Update 250 ms after the last change, so typing doesn't rebuild the PDF on every key

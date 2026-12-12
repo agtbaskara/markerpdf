@@ -67,7 +67,7 @@
         <div class="field">
           <label for="family">Family</label>
           <select id="family"></select>
-          <div class="help">Use the family your detector is set to. Not sure? AprilTag 36h11 is the most common, and OpenCV's DICT_6X6_250 is ArUco 6x6.</div>
+          <div class="help">Use the family your detector is set to. Not sure? AprilTag 36h11 is the most common, and OpenCV's DICT_6X6_250 is ArUco 6x6. The AprilTag 3 families need the AprilTag library 3 or newer.</div>
         </div>
         <div class="field">
           <label for="ids">Marker IDs</label>
@@ -84,7 +84,7 @@
             <input id="size" type="number" value="100" min="1" step="any" data-name="Marker size">
             <button id="maxSize" type="button" title="Largest size that fits on this paper with these settings">Max size</button>
           </div>
-          <div class="help">Width of the black square, edge to edge. Enter the same number in your detector config (in metres: 100 mm = 0.1).</div>
+          <div class="help">Width of the black square, edge to edge. Enter the same number in your detector config (in metres: 100 mm = 0.1). AprilTag 3 tags have no outer black square, so for them it is the whole tag, and the page shows the smaller detector size to enter instead.</div>
         </div>
         <div class="field">
           <label for="paper">Paper</label>
@@ -164,7 +164,7 @@
   <div class="preview" id="preview" role="img" aria-label="Preview of the first page"></div>
   <ul class="note">
     <li>Print at 100% / "Actual size". Turn off "Fit to page" and borderless printing; both change the size.</li>
-    <li>After printing, measure the black square. If it's a little off, put the measured size in your detector config.</li>
+    <li>After printing, measure the black square (AprilTag 3: the whole tag). If it's a little off, scale the size in your detector config to match.</li>
     <li>AprilTags use the official AprilRobotics orientation; ArUco markers match OpenCV.</li>
   </ul>
 </main>

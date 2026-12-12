@@ -3,15 +3,22 @@
 generate.py - print-ready AprilTag / ArUco marker PDFs, one marker per page.
 
 Each page has the ID and family at the top, a TOP arrow, a dashed cut line,
-a "black square = N mm" size line and a 100 mm scale bar for checking that the
-printer didn't scale the page. The marker bits come from OpenCV's cv2.aruco.
+a size line and a 100 mm scale bar for checking that the printer didn't scale
+the page. The marker bits come from OpenCV's cv2.aruco, and for the AprilTag 3
+families (tagStandard41h12 and so on) from docs/apriltag3/ (see
+export_apriltag3.py).
 
 The size you give (--size-mm) is the width of the black square, edge to edge:
-the number most detectors want as the marker size.
+the number most detectors want as the marker size. AprilTag 3 tags have no
+outer black square, so for them it is the whole tag, and the page also gives
+the smaller size to enter in the detector config.
 
 Examples
   # AprilTag 36h11, ID 0, 107.5 mm, on A4
   python generate.py --ids 0 --size-mm 107.5
+
+  # AprilTag Standard 41h12, ID 7, 90 mm across the whole tag
+  python generate.py --family tagStandard41h12 --ids 7 --size-mm 90
 
   # ArUco 6x6, IDs 0-9, 50 mm, on Letter: one PDF with 10 pages
   python generate.py --family aruco6x6 --ids 0-9 --size-mm 50 --paper letter
@@ -28,7 +35,10 @@ Examples
 Run with --help for all options. See README.md for sizing and printing tips.
 """
 import argparse
+import functools
+import json
 import sys
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -50,9 +60,65 @@ FAMILIES = {
 }
 
 
+# AprilTag 3 families (not in OpenCV): name -> label. Their codes are in
+# docs/apriltag3/<name>.json, exported from the AprilTag library by export_apriltag3.py.
+APRILTAG3 = {
+    "tagStandard41h12": "AprilTag Standard 41h12",
+    "tagStandard52h13": "AprilTag Standard 52h13",
+    "tagCircle21h7": "AprilTag Circle 21h7",
+    "tagCircle49h12": "AprilTag Circle 49h12",
+    "tagCustom48h12": "AprilTag Custom 48h12",
+}
+APRILTAG3_DIR = Path(__file__).parent / "docs" / "apriltag3"
+
+
 def family_label(family):
     """Human-readable family name, e.g. "AprilTag 36h11"."""
-    return FAMILIES[family][1]
+    return APRILTAG3[family] if family in APRILTAG3 else FAMILIES[family][1]
+
+
+@functools.lru_cache(maxsize=None)
+def apriltag3_data(family):
+    """The family's layout and codes from docs/apriltag3/ (see export_apriltag3.py)."""
+    return json.loads((APRILTAG3_DIR / f"{family}.json").read_text())
+
+
+def detector_size_mm(family, size_mm):
+    """The tag size to enter in the detector config. For AprilTag 3 that is the
+    square the detector finds inside the tag (e.g. 5 of 9 cells for 41h12);
+    for the other families it is the black square, so the size itself."""
+    if family not in APRILTAG3:
+        return size_mm
+    d = apriltag3_data(family)
+    return size_mm * d["border"] / d["total"]
+
+
+def apriltag3_bits(family, tag_id):
+    """AprilTag 3 marker as a 2D 0/1 array (1 = white), the whole tag, official orientation.
+
+    The detector finds a square `border` cells wide; its outline is white (black
+    for non-reversed families) and the ring just outside it black. The code bits
+    are placed by (x, y) relative to that square's top-left cell, so some sit
+    outside it. Cells that are not part of the tag (circle families' corners)
+    are white, like the paper around them.
+    """
+    d = apriltag3_data(family)
+    codes = d["codes"]
+    if not 0 <= tag_id < len(codes):
+        sys.exit(f"error: {family} has IDs 0-{len(codes) - 1}, not {tag_id}")
+    total, border = d["total"], d["border"]
+    grid = np.ones((total, total), dtype=int)
+    b = (total - border) // 2  # first cell of the detector's square
+    inner, outer = (1, 0) if d["reversed"] else (0, 1)
+    for lo, hi, value in ((b, b + border - 1, inner), (b - 1, b + border, outer)):
+        if lo < 0 or hi >= total:
+            continue
+        grid[lo, lo:hi + 1] = grid[hi, lo:hi + 1] = value
+        grid[lo:hi + 1, lo] = grid[lo:hi + 1, hi] = value
+    code, nbits = int(codes[tag_id], 16), len(d["bits"])
+    for i, (x, y) in enumerate(d["bits"]):  # most significant bit first; 1 = white
+        grid[b + y, b + x] = (code >> (nbits - 1 - i)) & 1
+    return grid
 
 
 # Paper sizes in PDF points (1 pt = 1/72 inch), portrait.
@@ -61,6 +127,8 @@ PAPERS = {"a3": A3, "a4": A4, "a5": A5, "letter": LETTER, "legal": LEGAL}
 
 def tag_bits(family, tag_id):
     """Marker as a 2D 0/1 array (1 = white) including the black border."""
+    if family in APRILTAG3:
+        return apriltag3_bits(family, tag_id)
     d = cv2.aruco.getPredefinedDictionary(FAMILIES[family][0])
     count = len(d.bytesList)  # number of IDs in this family
     if not 0 <= tag_id < count:
@@ -102,6 +170,15 @@ def fmt_mm(x):
     return f"{x:g}"
 
 
+def header_line(family, size_mm):
+    """E.g. "AprilTag 36h11  ·  100 mm". AprilTag 3 adds the detector's tag size,
+    which is smaller than the printed tag."""
+    line = f"{family_label(family)}  ·  {fmt_mm(size_mm)} mm"
+    if family in APRILTAG3:
+        line += f"  ·  detector size {fmt_mm(round(detector_size_mm(family, size_mm), 2))} mm"
+    return line
+
+
 def draw_page(c, args, tag_id):
     """Draw one full page (header, TOP arrow, cut line, marker, size line, scale bar) on canvas c.
 
@@ -111,7 +188,7 @@ def draw_page(c, args, tag_id):
     pw, ph = c._pagesize                # page width and height
     grid = tag_bits(args.family, tag_id)
     cells = len(grid)                   # data cells + 1-cell black border each side
-    side = args.size_mm * mm            # black square
+    side = args.size_mm * mm            # black square (AprilTag 3: whole tag)
     cell = side / cells                 # one cell of the marker
     quiet = args.border_cells * cell    # white border inside the dashed line
     cut = side + 2 * quiet              # the dashed cut square: marker + white border
@@ -170,7 +247,7 @@ def draw_page(c, args, tag_id):
     c.setFont("Helvetica-Bold", 24)
     c.drawCentredString(cx, top(title_y), f"ID {tag_id}")
     c.setFont("Helvetica", 13)
-    c.drawCentredString(cx, top(type_y), f"{family_label(args.family)}  ·  {fmt_mm(args.size_mm)} mm")
+    c.drawCentredString(cx, top(type_y), header_line(args.family, args.size_mm))
     c.setFillGray(0.35)
     c.setFont("Helvetica", 9)
     c.drawCentredString(cx, top(sub_y), 'Print at 100% / "Actual size". Do NOT use "Fit to page".')
@@ -213,7 +290,7 @@ def draw_page(c, args, tag_id):
         c.setFont("Helvetica", 8)
         c.drawCentredString(cx, top(cut_bot + 4.3 * mm), "dashed line = minimum cut size (keep this white border)")
 
-    # --- Size line: |<-- black square = N mm -->| under the marker ----------
+    # --- Size line: |<-- black square (or whole tag) = N mm -->| under the marker
     if args.dimension:
         c.setFillGray(0)
         c.setStrokeGray(0)
@@ -223,7 +300,8 @@ def draw_page(c, args, tag_id):
         c.line(x0, dim_y - 2 * mm, x0, dim_y + 2 * mm)                # left end tick
         c.line(x0 + side, dim_y - 2 * mm, x0 + side, dim_y + 2 * mm)  # right end tick
         c.setFont("Helvetica-Bold", 10)
-        c.drawCentredString(cx, dim_y - 6.3 * mm, f"black square = {fmt_mm(args.size_mm)} mm")
+        what = "whole tag" if args.family in APRILTAG3 else "black square"
+        c.drawCentredString(cx, dim_y - 6.3 * mm, f"{what} = {fmt_mm(args.size_mm)} mm")
 
     # --- 100 mm scale bar, with a tick every 10 mm (taller at 0, 50, 100) ---
     if args.scale_bar:
@@ -243,9 +321,10 @@ def draw_page(c, args, tag_id):
 def main():
     # --- Command-line options ------------------------------------------------
     ap = argparse.ArgumentParser(description="Make print-ready AprilTag / ArUco PDFs (one tag per page).")
-    ap.add_argument("--family", default="tag36h11", choices=sorted(FAMILIES))
+    ap.add_argument("--family", default="tag36h11", choices=sorted([*FAMILIES, *APRILTAG3]))
     ap.add_argument("--ids", default="0", help='IDs, e.g. "0", "0-9" or "1,4,10-12"')
-    ap.add_argument("--size-mm", type=float, required=True, help="black square width in mm")
+    ap.add_argument("--size-mm", type=float, required=True,
+                    help="black square width in mm (AprilTag 3: the whole tag)")
     ap.add_argument("--paper", default="a4", choices=sorted(PAPERS))
     ap.add_argument("--border-cells", type=float, default=1.0,
                     help="white border inside the cut line, in tag cells (default 1)")
@@ -258,7 +337,7 @@ def main():
     ap.add_argument("--no-cut-line", dest="cut_line", action="store_false",
                     help="hide the dashed cut line and its note")
     ap.add_argument("--no-dimension", dest="dimension", action="store_false",
-                    help='hide the "black square = N mm" dimension line')
+                    help='hide the "black square = N mm" (or "whole tag") dimension line')
     ap.add_argument("--no-top-arrow", dest="top_arrow", action="store_false",
                     help="hide the TOP label and arrow above the tag")
     ap.add_argument("--split", action="store_true", help="one PDF file per ID")
