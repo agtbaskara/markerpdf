@@ -39,7 +39,7 @@ The Standard, Circle and Custom families are AprilTag 3. OpenCV can't detect the
 
 Under "Poster on smaller sheets (advanced)", pick the sheets your printer takes, e.g. an A2 page on A3 sheets. Only the part of the page with print on it is split, so with the default settings the largest marker on A2 fits on 2 A3 sheets (A4: 4 sheets, A0 on A3: 9). The preview outlines and numbers each sheet.
 
-- Neighbouring sheets share a strip (the **overlap**, 10 mm by default). Cut each sheet along its **dashed** edge (left and top) and lay it over the sheet before, with the cut edge on that sheet's **grey line**. Glue or tape it. Work row by row, left to right.
+- Neighbouring sheets share a strip (the **overlap**, 10 mm by default). Cut each sheet along its **dashed grey** edge (left and top) and lay it over the sheet before, with the cut edge on that sheet's **solid grey line**. Glue or tape it. Work row by row, left to right.
 - Each sheet is labelled "Sheet n of N · row, column" where the label ends up covered, or in the blank space under the scale bar.
 - **Printer margin** (5 mm by default) is the edge your printer can't print on. Raise it if a sheet's print is cut off.
 - After gluing, measure the scale bar and the black square as usual.

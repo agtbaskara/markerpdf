@@ -401,8 +401,8 @@ function posterLayout(o, g, id) {
 }
 
 // One poster sheet as a PDF page: its region of the poster page, centred on the
-// sheet, a dashed cut line on the edges that go over the sheet before (left,
-// top), a grey line where the next sheet's edge goes (right, bottom) and a label.
+// sheet, a dashed grey cut line on the edges that go over the sheet before (left,
+// top), a solid grey line where the next sheet's edge goes (right, bottom) and a label.
 // Every line lies wholly on paper that is cut off or covered, touching the seam:
 // a line left showing on the poster could pass for a marker edge.
 function drawPosterSheet(doc, o, g, id, L, reg, number) {
@@ -425,8 +425,8 @@ function drawPosterSheet(doc, o, g, id, L, reg, number) {
     const y = sy + reg.h - ov + lw / 2;
     p.line(sx, y, sx + reg.w, y, { width: 0.5, gray: 115 });
   }
-  if (reg.c > 0) p.line(sx - lw / 2, sy, sx - lw / 2, sy + reg.h, { width: 0.5, dash: [3, 2] });  // cut, lay over the left sheet
-  if (reg.r > 0) p.line(sx, sy - lw / 2, sx + reg.w, sy - lw / 2, { width: 0.5, dash: [3, 2] });  // cut, lay over the sheet above
+  if (reg.c > 0) p.line(sx - lw / 2, sy, sx - lw / 2, sy + reg.h, { width: 0.5, gray: 153, dash: [3, 2] });  // cut, lay over the left sheet
+  if (reg.r > 0) p.line(sx, sy - lw / 2, sx + reg.w, sy - lw / 2, { width: 0.5, gray: 153, dash: [3, 2] });  // cut, lay over the sheet above
   // The label goes in the bottom strip, which the sheet below covers, or for
   // the bottom row in the blank band under the poster's print.
   const labelY = reg.r < rows - 1 ? sy + reg.h - ov / 2 + 1 : sy + reg.h - 1.5;
@@ -539,7 +539,7 @@ function update() {
         p.rect(reg.x, reg.y, reg.w, reg.h, { width: 1.2, dash: [6, 3], stroke: "#2a6fdb" });
         p.text(String(i + 1), reg.x + 8, reg.y + 12, { size: 28, bold: true, fill: "#2a6fdb" });
       });
-      $("info").innerHTML += `<br>Poster: ${posterSummary(o, L)} per ID. Cut each sheet along its dashed edge and lay it over the sheet before, up to the grey line.`;
+      $("info").innerHTML += `<br>Poster: ${posterSummary(o, L)} per ID. Cut each sheet along its dashed edge and lay it over the sheet before, up to the solid grey line.`;
     }
     $("preview").innerHTML = p.svg();
     $("preview").classList.remove("stale");
