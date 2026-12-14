@@ -109,17 +109,17 @@
       <fieldset>
         <legend>On the page</legend>
         <div class="check">
-          <input id="topArrow" type="checkbox" checked>
+          <input id="topArrow" type="checkbox">
           <label for="topArrow">TOP arrow</label>
           <div class="help">Shows which way up to mount the marker.</div>
         </div>
         <div class="check">
-          <input id="cutLine" type="checkbox" checked>
+          <input id="cutLine" type="checkbox">
           <label for="cutLine">Dashed cut line</label>
           <div class="help">Where to cut so the white border stays. Turn off if you won't cut the paper.</div>
         </div>
         <div class="check">
-          <input id="dimension" type="checkbox" checked>
+          <input id="dimension" type="checkbox">
           <label for="dimension">Size line</label>
           <div class="help">A line under the marker labelled "black square = … mm".</div>
         </div>
@@ -129,7 +129,7 @@
           <div class="help">Measure it after printing; if it isn't exactly 100 mm, the printer scaled the page.</div>
         </div>
         <div class="check">
-          <input id="center" type="checkbox">
+          <input id="center" type="checkbox" checked>
           <label for="center">Center marker on page</label>
           <div class="help">Put the marker in the middle of the page. Needs more room, so the max size may be smaller.</div>
         </div>
@@ -155,6 +155,32 @@
             </div>
           </div>
           <div class="help">Where things sit on the page. Cut line from top is ignored when the marker is centered.</div>
+        </details>
+        <details>
+          <summary>Poster on smaller sheets (advanced)</summary>
+          <div class="field">
+            <label for="printOn">Print on</label>
+            <select id="printOn">
+              <option value="" selected>One sheet of the paper above</option>
+              <option value="a3">A3 sheets</option>
+              <option value="a4">A4 sheets</option>
+              <option value="a5">A5 sheets</option>
+              <option value="letter">Letter sheets</option>
+              <option value="legal">Legal sheets</option>
+            </select>
+            <div class="help">Splits the page over smaller sheets that you glue together, e.g. A2 on 2 A3 sheets. Only the part with print on it is split. Cut each sheet along its dashed edge and lay it over the sheet before, up to that sheet's grey line.</div>
+          </div>
+          <div class="row">
+            <div class="field">
+              <label for="printerMargin">Printer margin (mm)</label>
+              <input id="printerMargin" type="number" value="5" min="0" step="any" data-name="Printer margin">
+            </div>
+            <div class="field">
+              <label for="overlap">Overlap (mm)</label>
+              <input id="overlap" type="number" value="10" min="0" step="any" data-name="Overlap">
+            </div>
+          </div>
+          <div class="help">Printer margin is the edge of the sheet your printer can't print on. Overlap is the strip neighbouring sheets share, for the glue.</div>
         </details>
       </fieldset>
 

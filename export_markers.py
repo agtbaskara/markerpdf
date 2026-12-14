@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Export the marker dictionaries from OpenCV to docs/markers.json for the web version.
+"""Export the marker dictionaries from OpenCV to docs/markers.json for the web page.
 
-Uses generate.py's tag_bits(), so the web page draws exactly the same markers
-(AprilTags already turned to the official AprilRobotics orientation).
+AprilTags are turned to the official AprilRobotics orientation (OpenCV stores
+them rotated 180 degrees), so TOP on the page is the marker's real top.
 
-Run after changing FAMILIES in generate.py:   python export_markers.py
+Run after changing FAMILIES:   python export_markers.py   (needs opencv-python-headless)
 
 Output format:
   { "tag36h11": { "label": "AprilTag 36h11", "n": 6, "codes": ["1a2b...", ...] }, ... }
@@ -15,16 +15,37 @@ import json
 from pathlib import Path
 
 import cv2
+import numpy as np
 
-from generate import FAMILIES, tag_bits
+# Family key -> (OpenCV dictionary, label). The ArUco ones use OpenCV's largest
+# dictionary of each size; DICT_6X6_250 etc. are just its first IDs.
+FAMILIES = {
+    "tag36h11": (cv2.aruco.DICT_APRILTAG_36h11, "AprilTag 36h11"),
+    "tag25h9": (cv2.aruco.DICT_APRILTAG_25h9, "AprilTag 25h9"),
+    "tag16h5": (cv2.aruco.DICT_APRILTAG_16h5, "AprilTag 16h5"),
+    "aruco4x4": (cv2.aruco.DICT_4X4_1000, "ArUco 4x4"),
+    "aruco5x5": (cv2.aruco.DICT_5X5_1000, "ArUco 5x5"),
+    "aruco6x6": (cv2.aruco.DICT_6X6_1000, "ArUco 6x6"),
+    "aruco7x7": (cv2.aruco.DICT_7X7_1000, "ArUco 7x7"),
+    "aruco_original": (cv2.aruco.DICT_ARUCO_ORIGINAL, "ArUco original (5x5)"),
+}
+
+
+def data_cells(d, family, tag_id):
+    """The marker's data cells as a 2D 0/1 array (1 = white), without the black border."""
+    cells = d.markerSize + 2  # data cells + 1-cell black border on each side
+    # Drawn at exactly 1 pixel per cell (0 = black, 255 = white).
+    grid = cv2.aruco.generateImageMarker(d, tag_id, cells) // 255
+    if family.startswith("tag"):
+        grid = np.rot90(grid, 2)  # official AprilRobotics orientation
+    return grid[1:-1, 1:-1]
+
 
 out = {}
 for family, (dict_id, label) in FAMILIES.items():
-    count = len(cv2.aruco.getPredefinedDictionary(dict_id).bytesList)  # number of IDs in this family
-    # Every marker as a grid of 0/1, without the 1-cell black border (it's always black,
-    # so the web page adds it back itself).
-    grids = [tag_bits(family, i)[1:-1, 1:-1] for i in range(count)]  # data cells only
-    n = grids[0].shape[0]
+    d = cv2.aruco.getPredefinedDictionary(dict_id)
+    grids = [data_cells(d, family, i) for i in range(len(d.bytesList))]
+    n = d.markerSize
     # Each marker: its bits row by row (1 = white) read as one binary number, written
     # as hex and left-padded with zeros to a whole number of hex digits.
     # E.g. a 6x6 marker is 36 bits -> 9 hex digits. This keeps markers.json small.

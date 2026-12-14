@@ -7,9 +7,8 @@ come from the official C library: https://github.com/AprilRobotics/apriltag
 
     python export_apriltag3.py path/to/apriltag
 
-One JSON file per family, read by generate.py and, on demand, by the web page
-(index.json lists them with their sizes, so the page loads a family's codes
-only when it is picked):
+One JSON file per family, which the web page loads when the family is picked
+(index.json lists them with their sizes):
   { "label": "AprilTag Standard 41h12", "total": 9, "border": 5, "reversed": true,
     "bits": [[x, y], ...], "codes": ["1a2b...", ...] }
   total   cells across the whole tag
@@ -23,7 +22,14 @@ import re
 import sys
 from pathlib import Path
 
-from generate import APRILTAG3
+# Family key -> label.
+APRILTAG3 = {
+    "tagStandard41h12": "AprilTag Standard 41h12",
+    "tagStandard52h13": "AprilTag Standard 52h13",
+    "tagCircle21h7": "AprilTag Circle 21h7",
+    "tagCircle49h12": "AprilTag Circle 49h12",
+    "tagCustom48h12": "AprilTag Custom 48h12",
+}
 
 if len(sys.argv) != 2:
     sys.exit("usage: python export_apriltag3.py path/to/apriltag")

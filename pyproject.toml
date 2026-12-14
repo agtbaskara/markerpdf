@@ -1,11 +1,10 @@
 [project]
 name = "markerpdf"
 version = "0.1.0"
-description = "Print-ready AprilTag / ArUco marker PDFs, one tag per page"
+description = "Print-ready AprilTag / ArUco marker PDFs, one tag per page (web page in docs/, scripts export its marker data)"
 readme = "README.md"
 requires-python = ">=3.9"
 dependencies = [
     "numpy>=1.24",
     "opencv-python-headless>=4.7",  # 4.7 added cv2.aruco.generateImageMarker
-    "reportlab>=3.6",
 ]

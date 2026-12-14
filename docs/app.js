@@ -1,4 +1,4 @@
-// Print-ready AprilTag / ArUco PDFs in the browser. Same page layout as generate.py.
+// Print-ready AprilTag / ArUco PDFs in the browser.
 // Marker bits come from markers.json (exported from OpenCV by export_markers.py),
 // and for the AprilTag 3 families from apriltag3/ (export_apriltag3.py), loaded
 // when the family is picked: the large ones are up to 1 MB each.
@@ -9,6 +9,7 @@
 //   readOptions()  reads and checks the form
 //   geometry()     works out the sizes and the largest marker that fits
 //   drawPage()     draws one page, as PDF (pdfPainter) or as the SVG preview (svgPainter)
+//   posterLayout() splits a page over smaller sheets (poster mode, drawPosterSheet())
 //   buildPdf()     puts the pages together into one PDF
 //   update()       runs on every form change: info box, preview, errors
 
@@ -18,7 +19,7 @@ const PAPERS = {
   a3: [297, 420], a4: [210, 297], a5: [148, 210],
   letter: [215.9, 279.4], legal: [215.9, 355.6],
 };
-const PT = 25.4 / 72;  // 1 pt in mm (line widths and dashes are given in pt, like in generate.py)
+const PT = 25.4 / 72;  // 1 pt in mm (line widths and dashes are given in pt)
 const SPLIT_MAX = 50;  // browsers block or prompt on many downloads at once
 const IDS_MAX = 1100;  // most IDs (pages) at once
 
@@ -53,7 +54,7 @@ function loadFamily(f) {
 }
 
 // AprilTag 3 marker as a 2D array of 0/1 (1 = white): the whole tag, official
-// orientation, as in generate.py. The detector's square has a white outline
+// orientation. The detector's square has a white outline
 // (black if not reversed) and a black ring around it; the code bits sit at
 // (x, y) from that square's top-left cell. Cells outside the tag are white.
 function apriltag3Grid(f, id) {
@@ -126,10 +127,14 @@ function readOptions() {
     dimension: $("dimension").checked,
     topArrow: $("topArrow").checked,
     scaleBar: $("scaleBar").checked,
+    printOn: $("printOn").value || null,  // poster: sheet paper, or null for one page
+    printerMargin: num("printerMargin"),  // poster: unprintable sheet edge, mm
+    overlap: num("overlap"),              // poster: strip shared by neighbouring sheets, mm
   };
   if (o.size <= 0) throw new Error("Marker size must be more than 0.");
   if (o.borderCells < 0) throw new Error("White border must not be negative.");
   if (o.topMm < 0 || o.scaleFromBottomMm < 0) throw new Error("Page layout distances must not be negative.");
+  if (o.printerMargin < 0 || o.overlap < 0) throw new Error("Printer margin and overlap must not be negative.");
   return o;
 }
 
@@ -264,13 +269,15 @@ function drawPage(p, o, g, id) {
 // Painter that draws into a jsPDF document (page height ph, in mm).
 function pdfPainter(doc, ph) {
   return {
-    text(s, x, y, { size, bold = false, gray = 0 }) {
+    text(s, x, y, { size, bold = false, gray = 0, align = "center" }) {
       doc.setFont("helvetica", bold ? "bold" : "normal").setFontSize(size).setTextColor(gray);
-      doc.text(s, x, y, { align: "center" });
+      doc.text(s, x, y, { align });
     },
-    line(x1, y1, x2, y2, { width, gray = 0 }) {
+    line(x1, y1, x2, y2, { width, gray = 0, dash }) {
       doc.setDrawColor(gray).setLineWidth(width * PT);
+      if (dash) doc.setLineDashPattern(dash.map((d) => d * PT), 0);
       doc.line(x1, y1, x2, y2);
+      if (dash) doc.setLineDashPattern([], 0);
     },
     rect(x, y, w, h, { width, gray = 0, dash }) {
       doc.setDrawColor(gray).setLineWidth(width * PT);
@@ -303,14 +310,14 @@ function svgPainter(pw, ph) {
   const color = (gray) => `rgb(${gray},${gray},${gray})`;
   const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
   return {
-    text(s, x, y, { size, bold = false, gray = 0 }) {
-      out.push(`<text x="${n(x)}" y="${n(y)}" font-size="${n(size * PT)}"${bold ? ' font-weight="bold"' : ""} fill="${color(gray)}">${esc(s)}</text>`);
+    text(s, x, y, { size, bold = false, gray = 0, fill }) {
+      out.push(`<text x="${n(x)}" y="${n(y)}" font-size="${n(size * PT)}"${bold ? ' font-weight="bold"' : ""} fill="${fill || color(gray)}">${esc(s)}</text>`);
     },
     line(x1, y1, x2, y2, { width, gray = 0 }) {
       out.push(`<line x1="${n(x1)}" y1="${n(y1)}" x2="${n(x2)}" y2="${n(y2)}" stroke="${color(gray)}" stroke-width="${n(width * PT)}"/>`);
     },
-    rect(x, y, w, h, { width, gray = 0, dash }) {
-      out.push(`<rect x="${n(x)}" y="${n(y)}" width="${n(w)}" height="${n(h)}" fill="none" stroke="${color(gray)}" ` +
+    rect(x, y, w, h, { width, gray = 0, dash, stroke }) {
+      out.push(`<rect x="${n(x)}" y="${n(y)}" width="${n(w)}" height="${n(h)}" fill="none" stroke="${stroke || color(gray)}" ` +
         `stroke-width="${n(width * PT)}" stroke-dasharray="${dash.map((d) => n(d * PT)).join(" ")}"/>`);
     },
     triangle(x1, y1, x2, y2, x3, y3) {
@@ -327,9 +334,116 @@ function svgPainter(pw, ph) {
   };
 }
 
-// Download file name, same as generate.py: e.g. tag36h11_id0_100mm_A4.pdf or tag36h11_ids0-9_100mm_A4.pdf.
+// ---- Poster -------------------------------------------------------------------
+// The poster page is split over smaller sheets that overlap and are glued together.
+const POSTER_PAD = 2;          // mm around the poster's print
+const POSTER_LABEL_BAND = 5;   // mm below it, for the bottom sheets' labels
+let measureDoc = null;         // a jsPDF document, only for text widths
+const textWidth = (s, size, bold) => (measureDoc ??= new jspdf.jsPDF({ unit: "mm" }))
+  .setFont("helvetica", bold ? "bold" : "normal").setFontSize(size).getTextWidth(s);
+
+// Painter that draws nothing and records the box with print on it: [left, top, right, bottom].
+function boxPainter() {
+  const b = [Infinity, Infinity, -Infinity, -Infinity];
+  const add = (x, y) => { b[0] = Math.min(b[0], x); b[1] = Math.min(b[1], y); b[2] = Math.max(b[2], x); b[3] = Math.max(b[3], y); };
+  return {
+    text(s, x, y, { size, bold = false }) {
+      const w = textWidth(s, size, bold);
+      add(x - w / 2, y - 0.75 * size * PT);  // cap height above the baseline
+      add(x + w / 2, y + 2.5 * PT);          // a little room for descenders
+    },
+    line(x1, y1, x2, y2) { add(x1, y1); add(x2, y2); },
+    rect(x, y, w, h) { add(x, y); add(x + w, y + h); },
+    triangle(x1, y1, x2, y2, x3, y3) { add(x1, y1); add(x2, y2); add(x3, y3); },
+    cells(list, s) { list.forEach(([x, y]) => { add(x, y); add(x + s, y + s); }); },
+    box: () => b,
+  };
+}
+
+// Painter that shifts everything by (dx, dy), for drawing the poster page onto a sheet.
+function offsetPainter(p, dx, dy) {
+  return {
+    text: (s, x, y, opt) => p.text(s, x + dx, y + dy, opt),
+    line: (x1, y1, x2, y2, opt) => p.line(x1 + dx, y1 + dy, x2 + dx, y2 + dy, opt),
+    rect: (x, y, w, h, opt) => p.rect(x + dx, y + dy, w, h, opt),
+    triangle: (x1, y1, x2, y2, x3, y3) => p.triangle(x1 + dx, y1 + dy, x2 + dx, y2 + dy, x3 + dx, y3 + dy),
+    cells: (list, s) => p.cells(list.map(([x, y]) => [x + dx, y + dy]), s),
+  };
+}
+
+// Split the poster's printed box over sheets: each sheet holds a region inside
+// its printer margin, and neighbouring regions share an overlap strip. Tries the
+// sheet both ways round and keeps the one needing fewer sheets.
+// Returns { sw, sh, cols, rows, regions: [{ r, c, x, y, w, h }] } (row by row, mm on the poster).
+function posterLayout(o, g, id) {
+  const bp = boxPainter();
+  drawPage(bp, o, g, id);
+  const [bx0, by0, bx1, by1] = bp.box();
+  const x0 = bx0 - POSTER_PAD, y0 = by0 - POSTER_PAD;
+  const bw = bx1 + POSTER_PAD - x0, bh = by1 + POSTER_LABEL_BAND - y0;
+  const ov = o.overlap, m = o.printerMargin;
+  const count = (len, room) => (len <= room ? 1 : Math.ceil((len - ov) / (room - ov)));
+  let best = null;
+  const [a, b] = PAPERS[o.printOn];
+  for (const [sw, sh] of [[a, b], [b, a]]) {
+    const aw = sw - 2 * m, ah = sh - 2 * m;  // printable part of the sheet
+    if (Math.min(aw, ah) <= ov) continue;
+    const cols = count(bw, aw), rows = count(bh, ah);
+    if (!best || cols * rows < best.cols * best.rows) best = { sw, sh, cols, rows };
+  }
+  if (!best) throw new Error("The printer margin and overlap leave no room on the poster sheets. Lower them.");
+  const w = (bw + (best.cols - 1) * ov) / best.cols, h = (bh + (best.rows - 1) * ov) / best.rows;
+  best.regions = [];
+  for (let r = 0; r < best.rows; r++)
+    for (let c = 0; c < best.cols; c++)
+      best.regions.push({ r, c, x: x0 + c * (w - ov), y: y0 + r * (h - ov), w, h });
+  return best;
+}
+
+// One poster sheet as a PDF page: its region of the poster page, centred on the
+// sheet, a dashed cut line on the edges that go over the sheet before (left,
+// top), a grey line where the next sheet's edge goes (right, bottom) and a label.
+// Every line lies wholly on paper that is cut off or covered, touching the seam:
+// a line left showing on the poster could pass for a marker edge.
+function drawPosterSheet(doc, o, g, id, L, reg, number) {
+  const { sw, sh, cols, rows } = L;
+  const sx = (sw - reg.w) / 2, sy = (sh - reg.h) / 2;  // region's top-left on the sheet
+  const p = pdfPainter(doc, sh);
+  doc.saveGraphicsState();
+  doc.rect(sx, sy, reg.w, reg.h, null);  // clip to the region
+  doc.clip();
+  doc.discardPath();
+  drawPage(offsetPainter(p, sx - reg.x, sy - reg.y), o, g, id);
+  doc.restoreGraphicsState();
+
+  const lw = 0.5 * PT, ov = o.overlap;
+  if (reg.c < cols - 1) {  // the next sheet's left edge goes here (covered by it)
+    const x = sx + reg.w - ov + lw / 2;
+    p.line(x, sy, x, sy + reg.h, { width: 0.5, gray: 115 });
+  }
+  if (reg.r < rows - 1) {  // the sheet below's top edge goes here (covered by it)
+    const y = sy + reg.h - ov + lw / 2;
+    p.line(sx, y, sx + reg.w, y, { width: 0.5, gray: 115 });
+  }
+  if (reg.c > 0) p.line(sx - lw / 2, sy, sx - lw / 2, sy + reg.h, { width: 0.5, dash: [3, 2] });  // cut, lay over the left sheet
+  if (reg.r > 0) p.line(sx, sy - lw / 2, sx + reg.w, sy - lw / 2, { width: 0.5, dash: [3, 2] });  // cut, lay over the sheet above
+  // The label goes in the bottom strip, which the sheet below covers, or for
+  // the bottom row in the blank band under the poster's print.
+  const labelY = reg.r < rows - 1 ? sy + reg.h - ov / 2 + 1 : sy + reg.h - 1.5;
+  const right = sx + reg.w - 2 - (reg.c < cols - 1 ? ov : 0);
+  p.text(`Sheet ${number} of ${L.regions.length}  ·  row ${reg.r + 1}, column ${reg.c + 1}`, right, labelY,
+    { size: 7, gray: 89, align: "right" });
+}
+
+// "A3 landscape, 2 rows × 1 column"
+const posterSummary = (o, L) =>
+  `${L.regions.length} ${paperName(o.printOn)} ${L.sw > L.sh ? "landscape" : "portrait"} sheet${L.regions.length > 1 ? "s" : ""}` +
+  `, ${L.rows} row${L.rows > 1 ? "s" : ""} × ${L.cols} column${L.cols > 1 ? "s" : ""}`;
+const paperName = (p) => (p.startsWith("a") ? p.toUpperCase() : p[0].toUpperCase() + p.slice(1));
+
+// Download file name, e.g. tag36h11_id0_100mm_A4.pdf or tag36h11_ids0-9_100mm_A4.pdf.
 function fileName(o, id) {
-  const paper = o.paper.startsWith("a") ? o.paper.toUpperCase() : o.paper[0].toUpperCase() + o.paper.slice(1);
+  const paper = paperName(o.paper) + (o.printOn ? `_on_${paperName(o.printOn)}` : "");
   const ids = o.ids;
   const span = id !== undefined ? `id${id}` : ids.length === 1 ? `id${ids[0]}` : `ids${ids[0]}-${ids[ids.length - 1]}`;
   return `${o.family}_${span}_${fmt(o.size)}mm_${paper}.pdf`;
@@ -341,12 +455,26 @@ function buildPdf(o, ids) {
   const err = fitError(o, g);
   if (err) throw new Error(err);
   ids.forEach((id) => tagGrid(o.family, id));  // validate all IDs first
-  const doc = new jspdf.jsPDF({ unit: "mm", format: [g.pw, g.ph], orientation: "portrait" });
-  doc.setProperties({ title: `${familyLabel(o.family)} ID ${ids.join(", ")} - ${fmt(o.size)} mm` });
-  ids.forEach((id, i) => {
-    if (i) doc.addPage([g.pw, g.ph], "portrait");  // the first page already exists
-    drawPage(pdfPainter(doc, g.ph), o, g, id);
+  let doc = null;
+  // The first page comes with the document; later ones are added.
+  const page = (w, h) => {
+    const orientation = w > h ? "landscape" : "portrait";
+    if (!doc) doc = new jspdf.jsPDF({ unit: "mm", format: [w, h], orientation });
+    else doc.addPage([w, h], orientation);
+  };
+  ids.forEach((id) => {
+    if (!o.printOn) {
+      page(g.pw, g.ph);
+      drawPage(pdfPainter(doc, g.ph), o, g, id);
+      return;
+    }
+    const L = posterLayout(o, g, id);
+    L.regions.forEach((reg, i) => {
+      page(L.sw, L.sh);
+      drawPosterSheet(doc, o, g, id, L, reg, i + 1);
+    });
   });
+  doc.setProperties({ title: `${familyLabel(o.family)} ID ${ids.join(", ")} - ${fmt(o.size)} mm` });
   return doc;
 }
 
@@ -404,6 +532,15 @@ function update() {
     // Preview: the first page, drawn as SVG by the same drawPage() as the PDF
     const p = svgPainter(g.pw, g.ph);
     drawPage(p, o, g, o.ids[0]);
+    if (o.printOn) {
+      // Poster: outline and number each sheet's region on the preview.
+      const L = posterLayout(o, g, o.ids[0]);
+      L.regions.forEach((reg, i) => {
+        p.rect(reg.x, reg.y, reg.w, reg.h, { width: 1.2, dash: [6, 3], stroke: "#2a6fdb" });
+        p.text(String(i + 1), reg.x + 8, reg.y + 12, { size: 28, bold: true, fill: "#2a6fdb" });
+      });
+      $("info").innerHTML += `<br>Poster: ${posterSummary(o, L)} per ID. Cut each sheet along its dashed edge and lay it over the sheet before, up to the grey line.`;
+    }
     $("preview").innerHTML = p.svg();
     $("preview").classList.remove("stale");
     const n = o.ids.length;
