@@ -14,6 +14,7 @@
 
 // Paper sizes in mm, portrait (width, height).
 const PAPERS = {
+  a0: [841, 1189], a1: [594, 841], a2: [420, 594],
   a3: [297, 420], a4: [210, 297], a5: [148, 210],
   letter: [215.9, 279.4], legal: [215.9, 355.6],
 };

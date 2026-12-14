@@ -44,7 +44,7 @@ The `tagStandard`, `tagCircle` and `tagCustom` families are AprilTag 3. OpenCV c
 - **Size** (`--size-mm`) is the black square, edge to edge. Use the same number, in metres, as the marker size in your detector config (100 mm = `0.1`).
 - **AprilTag 3** tags have no outer black square, so their size is the whole tag. The detector measures a smaller square inside it, so the page prints that **detector size** too. Enter that one in your config. For example a 90 mm `tagStandard41h12` (9 cells, detector 5) has a 50 mm detector size.
 - **White border:** 1 cell on each side (the default) is the recommended minimum; detectors need white around the marker. For example, a tag36h11 marker is 8 cells across, so a 240 mm marker has 30 mm cells.
-- **Largest marker** with the default border and all labels on: 134.4 mm on A4, 224.8 mm on A3 (tag36h11 / ArUco 6x6).
+- **Largest marker** with the default border and all labels on (tag36h11 / ArUco 6x6): 134.4 mm on A4, 224.8 mm on A3, 323.2 mm on A2, 462.4 mm on A1, 660 mm on A0.
 - **Print at 100% / "Actual size"**, with "Fit to page" and borderless printing off. Then measure the scale bar and the black square. If the square is slightly off, put the measured size in your config.
 
 ## Web version

@@ -42,7 +42,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from reportlab.lib.pagesizes import A3, A4, A5, LEGAL, LETTER
+from reportlab.lib.pagesizes import A0, A1, A2, A3, A4, A5, LEGAL, LETTER
 from reportlab.lib.units import mm
 from reportlab.pdfgen import canvas
 
@@ -122,7 +122,7 @@ def apriltag3_bits(family, tag_id):
 
 
 # Paper sizes in PDF points (1 pt = 1/72 inch), portrait.
-PAPERS = {"a3": A3, "a4": A4, "a5": A5, "letter": LETTER, "legal": LEGAL}
+PAPERS = {"a0": A0, "a1": A1, "a2": A2, "a3": A3, "a4": A4, "a5": A5, "letter": LETTER, "legal": LEGAL}
 
 
 def tag_bits(family, tag_id):
